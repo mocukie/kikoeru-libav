@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # build libav.js 的自訂 variant，打包成套件 @kikoeru/libav，產出 wasm Release 的全部內容。
-# 平常經由 node scripts/wasm-build.ts 執行，由它決定 tag 與 Release 的 URL。
-# 用法：wasm/build.sh <Release tag> <Release 的 URL>；JOBS=<n> 可限制 make 的平行數與 container 的 CPU。
-# 從 sources.tar 重新 build 時，直接以該 Release 的 tag 與 URL 執行 sources/wasm/build.sh。
+# 平常經由 node scripts/wasm-build.ts 執行，由它決定 tag；Release 的 URL 由 package.mjs 以 tag 推導。
+# 用法：wasm/build.sh <Release tag>；JOBS=<n> 可限制 make 的平行數與 container 的 CPU。
+# 從 sources.tar 重新 build 時，直接以該 Release 的 tag 執行 sources/wasm/build.sh。
 # 需要 Docker 與網路（clone libav.js、npm ci）。工作目錄是 gitignored 的 wasm/.work/：
 #   downloads/  上游 tarball（CI 快取這個目錄；可預先放入）
 #   libav.js/   每次重新 clone 的 libav.js 與 build 中間產物
@@ -14,12 +14,11 @@ set -euo pipefail
 FFMPEG_IMAGE=jrottenberg/ffmpeg:7.1-ubuntu@sha256:292a972c60356abd651d9a4f9c808c13e7473f65ad400b7eb99215f4e571931d
 BUILD_IMAGE=kikoeru-libav-build
 
-if [[ $# -ne 2 ]]; then
-  echo "用法：$0 <Release tag> <Release 的 URL>" >&2
+if [[ $# -ne 1 ]]; then
+  echo "用法：$0 <Release tag>" >&2
   exit 2
 fi
 tag=$1
-release_url=$2
 
 # ---------------------------------------------------------------------------
 # host：build image、產生 smoke test 的媒體，再以 container 重新執行本 script。
@@ -32,7 +31,8 @@ if [[ ${KIKOERU_LIBAV_IN_CONTAINER:-} != 1 ]]; then
   # 以 stdin 傳 Dockerfile，不把 wasm/.work/ 當成 build context 送出。
   docker build --quiet -t "$BUILD_IMAGE" - < "$here/Dockerfile" > /dev/null
 
-  # smoke test 的媒體：每個檔案 1 秒、48 kHz stereo，涵蓋 variant 的每個 demuxer 與音訊 decoder。
+  # smoke test 的媒體：每個檔案 1 秒、48 kHz stereo，涵蓋 variant 的每個 demuxer 與音訊 decoder
+  #（smoke.mjs 對照 fragments.txt 確認）。
   rm -rf "$work/smoke-media"
   mkdir -p "$work/smoke-media"
   docker run --rm -u "$(id -u):$(id -g)" -v "$work/smoke-media:/out" -w /out --entrypoint bash "$FFMPEG_IMAGE" -c '
@@ -48,10 +48,9 @@ if [[ ${KIKOERU_LIBAV_IN_CONTAINER:-} != 1 ]]; then
     ff -f lavfi -i "$a" -c:a libvorbis vorbis.ogg
     ff -f lavfi -i "$a" -c:a flac flac.flac
     ff -f lavfi -i "$a" -c:a wavpack wavpack.wv
-    ff -f lavfi -i "$a" -c:a pcm_s24le pcm-s24.wav
-    ff -f lavfi -i "$a" -c:a pcm_f64le pcm-f64.wav
-    ff -f lavfi -i "$a" -c:a pcm_u8 pcm-u8.wav
-    ff -f lavfi -i "$a" -c:a pcm_s16be pcm-s16be.aiff
+    # PCM：little-endian 與 u8 放 WAV，big-endian 與 s8 放 AIFF（float 為 AIFF-C）。
+    for codec in s16le s24le s32le f32le f64le u8; do ff -f lavfi -i "$a" -c:a "pcm_$codec" "pcm-$codec.wav"; done
+    for codec in s16be s24be s32be f32be f64be s8; do ff -f lavfi -i "$a" -c:a "pcm_$codec" "pcm-$codec.aiff"; done
     ff -f lavfi -i "$a" -c:a ac3 ac3.ac3
     ff -f lavfi -i "$a" -c:a eac3 eac3.eac3
     ff -f lavfi -i "$a" -c:a libmp3lame mp3.avi
@@ -64,7 +63,7 @@ if [[ ${KIKOERU_LIBAV_IN_CONTAINER:-} != 1 ]]; then
   [[ -t 0 && -t 1 ]] && tty=(-t)
   exec docker run --rm ${tty[@]+"${tty[@]}"} ${JOBS:+--cpus="$JOBS"} \
     -u "$(id -u):$(id -g)" -e HOME=/tmp -e KIKOERU_LIBAV_IN_CONTAINER=1 -e JOBS \
-    -v "$here:/wasm" -w /wasm "$BUILD_IMAGE" bash build.sh "$tag" "$release_url"
+    -v "$here:/wasm" -w /wasm "$BUILD_IMAGE" bash build.sh "$tag"
 fi
 
 # ---------------------------------------------------------------------------
@@ -133,18 +132,19 @@ node package.mjs lgpl "$work/config.h"
 
 # 5. 套件：組出套件的目錄後 npm pack（mtime 固定，內容相同時 bytes 也相同），再檢查 tgz 的檔案清單。
 mkdir -p "$release"
-node package.mjs assemble "$src/dist" "$name" "$tag" "$release_url" \
-  "$src/build/ffmpeg-$FFMPEG_VERSION/COPYING.LGPLv2.1" "$work/package"
+lgpl_text="$src/build/ffmpeg-$FFMPEG_VERSION/COPYING.LGPLv2.1"
+node package.mjs assemble "$src/dist" "$name" "$tag" "$lgpl_text" "$work/package"
 tgz=$(cd "$work/package" && npm pack --silent --pack-destination "$release")
 log "npm pack：$tgz"
 tar -tzf "$release/$tgz" | node package.mjs check-pack "$name"
 
-# 6. smoke test：解開 tgz 當成已安裝的套件，透過 exports 載入，demux 並解碼 host 產生的媒體。
+# 6. smoke test：解開 tgz 當成已安裝的套件，透過 exports 載入，demux 並解碼 host 產生的媒體；
+#    也對照 fragments.txt 確認每個 demuxer 與 decoder 都測到，並以上游的原文比對授權全文。
 log 'smoke test'
 mkdir -p "$work/smoke/node_modules/@kikoeru/libav"
 tar -xzf "$release/$tgz" --strip-components=1 -C "$work/smoke/node_modules/@kikoeru/libav"
 cp smoke.mjs "$work/smoke/"
-node "$work/smoke/smoke.mjs" "$tag" "$work/smoke-media"
+node "$work/smoke/smoke.mjs" "$tag" "$work/smoke-media" fragments.txt "$lgpl_text"
 
 # 7. Release 的其他檔案：NOTICE 與授權全文（與套件內的相同）、LGPL 的原始碼、SHA256SUMS。
 cp "$work/package/NOTICE" "$work/package/LGPL-2.1.txt" "$release/"

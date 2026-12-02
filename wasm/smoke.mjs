@@ -1,16 +1,18 @@
 // 套件的 smoke test（由 build.sh 在 build image 內執行）：把解開的 tgz 當成已安裝的 @kikoeru/libav，只透過 exports 載入。
 // 以使用端 bundle 後的方式建立 noworker 的 instance（自己 import glue、compile wasm，再以 factory 交給 frontend），
 // 對每個媒體檔 demux、解碼並經 filter graph 輸出 fltp，也確認 libavjs-accessors.patch 加入的函式可用。
-// 另外確認 manifest、NOTICE 與授權全文：manifest 的 tag 與 sha256 和實際的檔案一致。
-// 用法：node smoke.mjs <Release tag> <媒體目錄>；本檔要放在 node_modules/@kikoeru/libav 的上一層目錄執行。
+// 媒體涵蓋 fragments.txt 的每個 demuxer 與 decoder，缺少時失敗。
+// 另外確認 manifest、NOTICE 與授權全文：manifest 的 tag 與 dist/ 每個檔案的 sha256 一致，授權全文與上游原文的 bytes 相同。
+// 用法：node smoke.mjs <Release tag> <媒體目錄> <fragments.txt> <上游的 LGPL 全文>
+// 本檔要放在 node_modules/@kikoeru/libav 的上一層目錄執行。
 // 媒體由 build.sh 產生：每個檔案 1 秒、48 kHz stereo、振幅約 0.09 的正弦波；multi.mka 的兩軌分別是 default 與 forced，容器時間從 1 秒開始。
 import { createHash } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as libavjs from '@kikoeru/libav';
 
-const [tag, mediaDir] = process.argv.slice(2);
+const [tag, mediaDir, fragmentsFile, lgplText] = process.argv.slice(2);
 const failures = [];
 
 function check(ok, message) {
@@ -27,14 +29,24 @@ check(
   typeof manifest.releaseUrl === 'string' && manifest.releaseUrl.endsWith(`/releases/tag/${tag}`),
   `manifest 的 releaseUrl 是 ${manifest.releaseUrl}`,
 );
+// manifest 列出 dist/ 的每個檔案（含型別），sha256 與實際的 bytes 一致。
+const dist = join(dirname(resolveExport('/manifest')), 'dist');
+const distFiles = (await readdir(dist)).sort();
+check(
+  JSON.stringify(Object.keys(manifest.files).sort()) === JSON.stringify(distFiles),
+  `manifest 的檔案（${Object.keys(manifest.files).join(', ')}）與 dist/（${distFiles.join(', ')}）不符`,
+);
+for (const file of distFiles) {
+  const sha256 = createHash('sha256')
+    .update(await readFile(join(dist, file)))
+    .digest('hex');
+  check(manifest.files[file] === sha256, `dist/${file} 的 sha256 與 manifest 不符`);
+}
 for (const subpath of ['', '/binary', '/glue']) {
   const path = resolveExport(subpath);
-  const sha256 = createHash('sha256')
-    .update(await readFile(path))
-    .digest('hex');
   check(
-    manifest.files[basename(path)] === sha256,
-    `@kikoeru/libav${subpath} 的 sha256 與 manifest 不符`,
+    dirname(path) === dist && distFiles.includes(basename(path)),
+    `@kikoeru/libav${subpath} 不是 dist/ 內的檔案`,
   );
 }
 
@@ -44,11 +56,8 @@ check(
   notice.includes(tag) && notice.includes(manifest.releaseUrl),
   'NOTICE 沒有寫明 tag 與 Release 的 URL',
 );
-const license = await readFile(resolveExport('/license'), 'utf8');
-check(
-  license.includes('GNU LESSER GENERAL PUBLIC LICENSE'),
-  '@kikoeru/libav/license 不是 LGPL 全文',
-);
+const license = await readFile(resolveExport('/license'));
+check(license.equals(await readFile(lgplText)), '@kikoeru/libav/license 與上游的 LGPL 全文不同');
 
 // glue 開頭的 license header 列出編進 wasm 的授權（NOTICE 指向它）。
 const glueUrl = import.meta.resolve('@kikoeru/libav/glue');
@@ -139,6 +148,18 @@ async function decode(stream, packets) {
   };
 }
 
+/** fragments.txt 中某種 fragment（demuxer、decoder）的名稱。 */
+const fragmentsText = await readFile(fragmentsFile, 'utf8');
+const fragments = (kind) =>
+  fragmentsText
+    .split('\n')
+    .map((line) => line.replace(/#.*/, '').trim())
+    .filter((line) => line.startsWith(`${kind}-`))
+    .map((line) => line.slice(kind.length + 1));
+/** 測到的容器格式名稱（FFmpeg 的別名以逗號分隔）與 codec 名稱。 */
+const formatsSeen = new Set();
+const codecsSeen = new Set();
+
 const files = (await readdir(mediaDir)).sort();
 check(files.length > 0, `${mediaDir} 沒有媒體檔`);
 for (const file of files) {
@@ -158,6 +179,7 @@ for (const file of files) {
   if (file === 'multi.mka') {
     check(formatName === 'matroska,webm', `multi.mka：容器格式名稱是 ${formatName}`);
   }
+  for (const name of String(formatName).split(',')) formatsSeen.add(name);
 
   for (const stream of audio) {
     const codec = await libav.avcodec_get_name(stream.codec_id);
@@ -178,6 +200,7 @@ for (const file of files) {
     );
     check(result.peak > 0.05, `${label}：輸出是靜音（peak ${result.peak}）`);
     check(result.command === 0, `${label}：avfilter_graph_send_command 回傳 ${result.command}`);
+    codecsSeen.add(codec);
     console.log(`${label}：${result.samples} samples，peak ${result.peak.toFixed(2)}`);
   }
 
@@ -219,6 +242,23 @@ for (const file of files) {
   await libav.avformat_close_input_js(fmt);
   await libav.unlink(file);
 }
+
+// 每個 demuxer 與 decoder 都要測到。fragment 名稱與 FFmpeg 回報的名稱不同的只有這兩個。
+const DEMUXER_FORMAT = { wavpack: 'wv' };
+const DECODER_CODEC = { mp3float: 'mp3' };
+check(
+  fragments('demuxer').length > 0 && fragments('decoder').length > 0,
+  `${fragmentsFile} 沒有 demuxer 或 decoder`,
+);
+for (const demuxer of fragments('demuxer')) {
+  const format = DEMUXER_FORMAT[demuxer] ?? demuxer;
+  check(formatsSeen.has(format), `沒有測到 demuxer-${demuxer}（格式 ${format}）的媒體`);
+}
+for (const decoder of fragments('decoder')) {
+  const codec = DECODER_CODEC[decoder] ?? decoder;
+  check(codecsSeen.has(codec), `沒有測到 decoder-${decoder}（codec ${codec}）的媒體`);
+}
+
 // 中止讀取後清掉 block reader device 的錯誤要用這個函式（libav.js 本身就有，確認 variant 有包含）。
 check(typeof libav.ff_block_reader_dev_send === 'function', '沒有 ff_block_reader_dev_send');
 

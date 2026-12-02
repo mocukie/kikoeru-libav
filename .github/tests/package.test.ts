@@ -12,7 +12,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { assemble, checkLgpl, checkPackFiles } from '../wasm/package.mjs';
+import { assemble, checkLgpl, checkPackFiles } from '../../wasm/package.mjs';
 
 const NAME = 'libav-6.10.9.0-kikoeru';
 
@@ -35,13 +35,13 @@ describe('checkPackFiles', () => {
 
   it('缺少檔案時列出缺少的檔案', () => {
     const paths = PACKED.filter((p) => !p.endsWith('.wasm.wasm'));
-    assert.deepEqual(checkPackFiles(paths, NAME), [`套件缺少：dist/${NAME}.wasm.wasm`]);
+    assert.deepEqual(checkPackFiles(paths, NAME), [`套件缺少：package/dist/${NAME}.wasm.wasm`]);
   });
 
   it('含有 sources.tar 或其他檔案時失敗', () => {
     assert.deepEqual(
       checkPackFiles([...PACKED, 'package/sources.tar', 'package/README.md'], NAME),
-      ['不該在套件內：sources.tar', '不該在套件內：README.md'],
+      ['不該在套件內：package/sources.tar', '不該在套件內：package/README.md'],
     );
   });
 
@@ -54,10 +54,19 @@ describe('checkPackFiles', () => {
       '不該在套件內：sources.tar',
     ]);
   });
+
+  it('同名的檔案放錯位置時失敗', () => {
+    const paths = PACKED.map((p) => (p === 'package/NOTICE' ? 'NOTICE' : p));
+    assert.deepEqual(checkPackFiles(paths, NAME), [
+      '套件缺少：package/NOTICE',
+      '不該在套件內：NOTICE',
+    ]);
+  });
 });
 
 describe('assemble', () => {
   const TAG = 'ffmpeg-wasm-6.10.9.0-8549728c';
+  /** 由套件範本的 repository 推導的 Release URL。 */
   const RELEASE_URL = `https://github.com/mocukie/kikoeru-libav/releases/tag/${TAG}`;
   /** sha256("abc")，FIPS 180-2 的測試向量。 */
   const ABC_SHA256 = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
@@ -75,7 +84,13 @@ describe('assemble', () => {
     writeFileSync(join(dist, `${NAME}.wasm.wasm`), 'abc');
     writeFileSync(join(dir, 'COPYING.LGPLv2.1'), 'GNU LESSER GENERAL PUBLIC LICENSE\n');
     out = join(dir, 'package');
-    assemble(dist, NAME, TAG, RELEASE_URL, join(dir, 'COPYING.LGPLv2.1'), out);
+    assemble({
+      fromDist: dist,
+      name: NAME,
+      tag: TAG,
+      lgplText: join(dir, 'COPYING.LGPLv2.1'),
+      out,
+    });
   });
 
   afterEach(() => {
@@ -119,7 +134,7 @@ describe('assemble', () => {
     });
   });
 
-  it('wasm.json 記錄 tag、Release 的 URL 與 dist/ 各檔的 sha256', () => {
+  it('wasm.json 記錄 tag、由套件範本推導的 Release URL 與 dist/ 各檔的 sha256', () => {
     const manifest = JSON.parse(read('wasm.json'));
     assert.equal(manifest.tag, TAG);
     assert.equal(manifest.releaseUrl, RELEASE_URL);
@@ -140,7 +155,13 @@ describe('assemble', () => {
 
   it('輸出目錄已存在時整個重建', () => {
     writeFileSync(join(out, 'stale.txt'), 'old');
-    assemble(join(dir, 'dist'), NAME, TAG, RELEASE_URL, join(dir, 'COPYING.LGPLv2.1'), out);
+    assemble({
+      fromDist: join(dir, 'dist'),
+      name: NAME,
+      tag: TAG,
+      lgplText: join(dir, 'COPYING.LGPLv2.1'),
+      out,
+    });
     assert.ok(!existsSync(join(out, 'stale.txt')));
   });
 });

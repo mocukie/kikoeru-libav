@@ -29,7 +29,9 @@ FFmpeg 的 WebAssembly build：[libav.js](https://github.com/Yahweasel/libav.js)
 
 ## Release
 
-tag 是 `ffmpeg-wasm-<libav.js 版本>-<wasm/ 的 git tree hash 前 8 碼>`，例如 `ffmpeg-wasm-6.10.9.0-8549728c`。決定 Release 內容的檔案全部放在 `wasm/`，所以內容不同時 tag 一定不同，同樣的內容只發一次。
+tag 是 `ffmpeg-wasm-<libav.js 版本>-<wasm/ 的 git tree hash 前 8 碼>`，例如 `ffmpeg-wasm-6.10.9.0-8549728c`。決定 Release 內容的檔案（包括 Release URL 的推導）全部放在 `wasm/`，所以內容不同時 tag 一定不同，同樣的內容只發一次。
+
+tree hash 包含尚未 commit 的修改與新檔案。`wasm/` 內除了工作目錄 `wasm/.work/` 之外，不得有被 ignore 的檔案或空目錄：build 會讀到它們，tree hash 卻不含它們，所以有的話會無法計算 tag。
 
 | 資產 | 內容 |
 |---|---|
@@ -42,8 +44,8 @@ tag 是 `ffmpeg-wasm-<libav.js 版本>-<wasm/ 的 git tree hash 前 8 碼>`，�
 
 由 CI（`.github/workflows/ci.yml`）發布，不手動建立 Release：
 
-- **`ensure-wasm`**：push 到 `main` 或 PR 時執行。計算 tag，Release 已發布就跳過；否則在 Docker 內 build，任一檢查失敗都不發布。
-- **`publish-wasm`**：發布 `ensure-wasm` 的產物。同一個 tag 的發布跨 PR 互斥，取得互斥後再確認一次是否已由別的執行發布。先建成 draft、上傳全部資產後才公開，所以公開的 Release 一定是完整的。
+- **`ensure-wasm`**：push 任何 branch 時執行，fork 的 PR 也會執行（同 repo 的 PR 已由 branch 的 push 處理）。先跑 `.github/tests/` 的單元測試，再計算 tag，Release 已發布就跳過；否則在 Docker 內 build，任一檢查失敗都不發布。
+- **`publish-wasm`**：發布 push 的 build。Release 的 tag 指向 build 的那個 commit。同一個 tag 的發布跨 branch 互斥，取得互斥後再確認一次是否已由別的執行發布。先建成 draft、上傳全部資產後才公開，所以公開的 Release 一定是完整的。
 - fork 的 PR 只 build、不發布。
 - 被使用端的 `main` 引用過的 Release 永不刪除，其他 Release 可以手動清掉。使用端改用新 Release 的變更，要等本 repo 對應的 PR 合併進 `main` 之後才合併。
 
@@ -62,10 +64,10 @@ node scripts/wasm-build.ts
 3. 在 Docker 內 build variant。
 4. **LGPL 檢查**：FFmpeg configure 產生的 `config.h` 不得啟用 GPL、nonfree 或 version3 元件，授權必須是 LGPL-2.1-or-later。
 5. 組出套件（`package.template.json`、`NOTICE.template`），`npm pack`，檢查 tgz 的檔案清單：必要的檔案都在，且沒有其他檔案（不含 `sources.tar`）。
-6. **smoke test**：解開 tgz 當成已安裝的套件，只透過 `exports` 載入，demux 並解碼以 FFmpeg image 產生的短音訊（涵蓋 variant 的每個 demuxer 與音訊 decoder），確認 patch 加入的函式可用，並核對 manifest 的 sha256、NOTICE 與授權全文。
+6. **smoke test**：解開 tgz 當成已安裝的套件，只透過 `exports` 載入，demux 並解碼以 FFmpeg image 產生的短音訊，並對照 `fragments.txt` 確認每個 demuxer 與音訊 decoder 都有測到。也確認 patch 加入的函式可用，manifest 與 `dist/` 每個檔案的 sha256 一致，NOTICE 寫明 tag 與 Release URL，授權全文與 FFmpeg 上游的原文 bytes 相同。
 7. 打包 `sources.tar`，寫出 `SHA256SUMS`。
 
-產物在 gitignored 的 `wasm/.work/release/`。`JOBS=<n>` 可限制平行數。`scripts/` 的單元測試：`node --test 'scripts/*.test.ts'`。
+產物在 gitignored 的 `wasm/.work/release/`。`JOBS=<n>` 可限制平行數。tag 計算與 `wasm/package.mjs` 的單元測試：`node --test '.github/tests/*.test.ts'`。
 
 ### 本機試用
 
@@ -75,11 +77,11 @@ node scripts/wasm-build.ts
 "@kikoeru/libav": "file:/絕對路徑/kikoeru-libav/wasm/.work/release/kikoeru-libav-0.0.0-<tag>.tgz"
 ```
 
-平常的做法是開 PR，由 CI 發布 Release 後改用 Release 的 URL。
+平常的做法是 push branch，由 CI 發布 Release 後改用 Release 的 URL。
 
 ### 從 `sources.tar` 重新 build
 
-解開後執行 `sources/wasm/build.sh <tag> <Release 的 URL>`（兩者寫進套件的版本、NOTICE 與 manifest），需要 Docker 與網路（clone libav.js、`npm ci`）。上游 tarball 可先放進 `sources/wasm/.work/downloads/`。同一份 `wasm/` 的產物 bit-for-bit 相同。
+解開後執行 `sources/wasm/build.sh <tag>`（tag 寫進套件的版本、NOTICE 與 manifest，Release URL 由它推導），需要 Docker 與網路（clone libav.js、`npm ci`）。上游 tarball 可先放進 `sources/wasm/.work/downloads/`。同一份 `wasm/` 的產物 bit-for-bit 相同。
 
 ## `wasm/`
 
@@ -92,7 +94,7 @@ node scripts/wasm-build.ts
 | `Dockerfile` | build 環境，emsdk image 釘 digest |
 | `build.sh` | build、檢查與打包的全部步驟 |
 | `package.template.json`、`NOTICE.template` | 套件的 `package.json`（含 `exports`）與 NOTICE 的範本 |
-| `package.mjs` | LGPL 檢查、組出套件、檢查 tgz 的檔案清單 |
+| `package.mjs` | LGPL 檢查、推導 Release URL、組出套件、檢查 tgz 的檔案清單（套件的檔案清單由範本的 `exports` 決定） |
 | `smoke.mjs` | smoke test |
 
 不要手改產物；對 libav.js 的修改一律加在 `patches/`。

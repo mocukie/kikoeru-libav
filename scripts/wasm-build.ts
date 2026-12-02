@@ -5,13 +5,13 @@ import { spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { brotliCompressSync, constants } from 'node:zlib';
-import { repoRoot, wasmReleaseTag, wasmReleaseUrl, wasmWorkDir } from './wasm.ts';
+import { repoRoot, wasmReleaseTag, wasmWorkDir } from './wasm.ts';
 
 const tag = wasmReleaseTag(repoRoot);
 const work = wasmWorkDir(repoRoot);
 console.log(`build ${tag}`);
 
-const build = spawnSync(join(repoRoot, 'wasm', 'build.sh'), [tag, wasmReleaseUrl(repoRoot, tag)], {
+const build = spawnSync(join(repoRoot, 'wasm', 'build.sh'), [tag], {
   stdio: 'inherit',
 });
 if (build.status !== 0) process.exit(build.status ?? 1);

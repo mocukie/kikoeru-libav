@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { parseVersions, wasmReleaseTag, wasmReleaseUrl, wasmTreeHash } from './wasm.ts';
+import { parseVersions, wasmReleaseTag, wasmTreeHash } from '../../scripts/wasm.ts';
 
 describe('wasm/ 的 tree hash 與 Release tag', () => {
   let root: string;
@@ -23,10 +23,6 @@ describe('wasm/ 的 tree hash 與 Release tag', () => {
     write('wasm/.gitignore', '.work/\n');
     write('wasm/versions.env', '# 註解\nLIBAVJS_VERSION=6.10.9.0\nVARIANT=kikoeru\n');
     write('wasm/build.sh', 'echo build\n');
-    write(
-      'wasm/package.template.json',
-      '{"repository": {"type": "git", "url": "git+https://github.com/example/libav.git"}}\n',
-    );
     write('README.md', '# readme\n');
     git('add', '--all');
     git('commit', '--quiet', '-m', 'init');
@@ -69,11 +65,22 @@ describe('wasm/ 的 tree hash 與 Release tag', () => {
     );
   });
 
-  it('Release 的 URL 取自套件範本的 repository', () => {
-    assert.equal(
-      wasmReleaseUrl(root, 'ffmpeg-wasm-6.10.9.0-01234567'),
-      'https://github.com/example/libav/releases/tag/ffmpeg-wasm-6.10.9.0-01234567',
-    );
+  it('wasm/ 內有被 ignore 的檔案（.work/ 以外）時不給 tag：build 會讀到它，tree hash 卻不含它', () => {
+    write('.git/info/exclude', '*.local\n');
+    write('wasm/patches/draft.local', 'patch\n');
+    assert.throws(() => wasmReleaseTag(root), /wasm\/patches\/draft\.local/);
+  });
+
+  it('wasm/ 內有空目錄時不給 tag：sources.tar 會含它，tree hash 卻不含它', () => {
+    mkdirSync(join(root, 'wasm/fragments/empty'), { recursive: true });
+    assert.throws(() => wasmReleaseTag(root), /wasm\/fragments\/empty/);
+  });
+
+  it('wasm/.work/ 的內容不影響 tag', () => {
+    const before = wasmReleaseTag(root);
+    write('wasm/.work/release/libav.tgz', 'binary');
+    mkdirSync(join(root, 'wasm/.work/empty'), { recursive: true });
+    assert.equal(wasmReleaseTag(root), before);
   });
 });
 
