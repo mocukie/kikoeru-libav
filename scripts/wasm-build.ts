@@ -28,6 +28,5 @@ for (const file of readdirSync(dist).sort()) {
 
 const release = join(work, 'release');
 const tgz = readdirSync(release).find((file) => file.endsWith('.tgz'));
-console.log(
-  `\nRelease 的全部檔案在 wasm/.work/release/。本機試用：file:${join(release, tgz ?? '')}`,
-);
+if (tgz === undefined) throw new Error('wasm/.work/release/ 沒有套件的 tgz。');
+console.log(`\nRelease 的全部檔案在 wasm/.work/release/。本機試用：file:${join(release, tgz)}`);

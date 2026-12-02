@@ -1,5 +1,5 @@
 // 套件的 smoke test（由 build.sh 在 build image 內執行）：把解開的 tgz 當成已安裝的 @kikoeru/libav，只透過 exports 載入。
-// 以 Engine 的方式建立 noworker 的 instance（自己 import glue、compile wasm，再以 factory 交給 frontend），
+// 以使用端 bundle 後的方式建立 noworker 的 instance（自己 import glue、compile wasm，再以 factory 交給 frontend），
 // 對每個媒體檔 demux、解碼並經 filter graph 輸出 fltp，也確認 libavjs-accessors.patch 加入的函式可用。
 // 另外確認 manifest、NOTICE 與授權全文：manifest 的 tag 與 sha256 和實際的檔案一致。
 // 用法：node smoke.mjs <Release tag> <媒體目錄>；本檔要放在 node_modules/@kikoeru/libav 的上一層目錄執行。
@@ -199,7 +199,7 @@ for (const file of files) {
     }
   }
 
-  // AVIOContext 的 accessor：讀取被中止後，Engine 以 setter 把 error／eof_reached 清為 0。
+  // AVIOContext 的 accessor：讀取被中止後，使用端以 setter 把 error／eof_reached 清為 0。
   const pb = await libav.AVFormatContext_pb(fmt);
   for (const [field, value] of [
     ['error', -1],
