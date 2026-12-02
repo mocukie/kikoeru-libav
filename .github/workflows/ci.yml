@@ -1,6 +1,7 @@
 name: CI
 
-# 同 repo 的 branch 由 push 觸發（含 PR 的 branch），fork 的 PR 由 pull_request 觸發；同一個 commit 不會 build 兩次。
+# push 任何 branch 與 PR 都會執行：tree hash 是新的就 build，push 與同 repo 的 PR 再發布，fork 的 PR 只 build。
+# 同一個 commit 的 push 與 PR 可能同時 build；發布以 tag 互斥，後到的一方會跳過。
 on:
   push:
     branches: ['**']
@@ -17,9 +18,7 @@ jobs:
   # Release 以 wasm/ 的 tree hash 定址：tag 已發布就跳過 build，否則在 Docker 內 build（含 LGPL 檢查、npm pack、
   # tgz 檔案清單的檢查與 smoke test，任一失敗都不發布）。
   # build 不互斥：同一份 wasm/ 的產物 bit-for-bit 相同，多個 PR 同時 build 也只是重複工作；發布交給 publish-wasm。
-  # 同 repo 的 PR 已由 branch 的 push 處理，pull_request 只處理 fork 的 PR。
   ensure-wasm:
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.release.outputs.tag }}
@@ -70,10 +69,12 @@ jobs:
 
   # 發布同一個 tag 的 job 跨 PR 互斥（concurrency group 以 tag 命名），互斥區段只有檢查與上傳。
   # 同一個 group 只保留一個等待中的 job：第三個 job 進來時，等待中的那個會被取消（不是失敗），重新執行即可。
-  # 只發布 push 的 build：fork 的 PR 只 build、不發布（它的 token 沒有寫入權限，也不該由外部的內容建立 Release）。
+  # fork 的 PR 只 build、不發布（它的 token 沒有寫入權限，也不該由外部的內容建立 Release）。
   publish-wasm:
     needs: ensure-wasm
-    if: github.event_name == 'push' && needs.ensure-wasm.outputs.exists != 'true'
+    if: >-
+      needs.ensure-wasm.outputs.exists != 'true' &&
+      (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     permissions:
       contents: write

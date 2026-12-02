@@ -34,10 +34,14 @@ export function parseVersions(text: string): Record<string, string> {
 }
 
 /**
- * `wasm/` 的 git tree hash。包含尚未 commit 的修改與未被 ignore 的新檔案；
- * working tree 乾淨時等於 `git rev-parse HEAD:wasm`。用暫時的 index 計算，不改動 repo 的 index。
+ * 以暫時的 index 取得 `wasm/` 的快照，不改動 repo 的 index：
+ * - `tree`：`wasm/` 的 git tree hash，包含尚未 commit 的修改與未被 ignore 的新檔案；
+ *   working tree 乾淨時等於 `git rev-parse HEAD:wasm`。
+ * - `untracked`：沒有進入這份 index、build 卻會讀到的東西，也就是被 ignore 的檔案（包括已 commit、
+ *   之後才被 ignore 規則套到的檔案）與空目錄；工作目錄 wasm/.work/ 除外。
+ * 兩者出自同一份 index，所以 tree hash 不含的 build 輸入一定會出現在 `untracked`。
  */
-export function wasmTreeHash(root: string): string {
+function wasmSnapshot(root: string): { tree: string; untracked: string[] } {
   const dir = mkdtempSync(join(tmpdir(), 'kikoeru-libav-index-'));
   try {
     const options = {
@@ -46,35 +50,34 @@ export function wasmTreeHash(root: string): string {
       env: { ...process.env, GIT_INDEX_FILE: join(dir, 'index') },
     } as const;
     execFileSync('git', ['add', '--all', '--', 'wasm'], options);
-    return execFileSync('git', ['write-tree', '--prefix=wasm/'], options).trim();
+    // 不加 --exclude-standard：列出這份 index 以外的全部檔案（含被 ignore 的）。git 不追蹤目錄，空目錄另外找。
+    const files = execFileSync(
+      'git',
+      ['ls-files', '--others', '--', 'wasm', `:(exclude)${WORK_DIR}`],
+      options,
+    )
+      .split('\n')
+      .filter((path) => path !== '');
+    const untracked = [...files, ...emptyDirs(root, 'wasm')];
+    const tree = execFileSync('git', ['write-tree', '--prefix=wasm/'], options).trim();
+    return { tree, untracked };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
 
-/**
- * build 會讀到、tree hash 卻不含的東西：被 ignore 的檔案（工作目錄 wasm/.work/ 以外）與空目錄。
- * build.sh 以 glob、cp -R 與 find 讀取 wasm/，有這些東西時，同一個 tag 可能對應不同的產物或 sources.tar。
- */
-export function untrackedWasmInputs(root: string): string[] {
-  const ignored = execFileSync(
-    'git',
-    ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '--', 'wasm'],
-    { cwd: root, encoding: 'utf8' },
-  )
-    .split('\n')
-    .filter((path) => path !== '' && path !== WORK_DIR);
-  const empty: string[] = [];
-  const walk = (dir: string) => {
-    const entries = readdirSync(join(root, dir), { withFileTypes: true });
-    if (entries.length === 0) empty.push(`${dir}/`);
-    for (const entry of entries) {
-      const path = `${dir}/${entry.name}`;
-      if (entry.isDirectory() && `${path}/` !== WORK_DIR) walk(path);
-    }
-  };
-  walk('wasm');
-  return [...ignored, ...empty];
+/** `dir` 之下（含自己）的空目錄，路徑以 `/` 結尾；略過 wasm/.work/。 */
+function emptyDirs(root: string, dir: string): string[] {
+  const entries = readdirSync(join(root, dir), { withFileTypes: true });
+  if (entries.length === 0) return [`${dir}/`];
+  return entries
+    .filter((entry) => entry.isDirectory() && `${dir}/${entry.name}/` !== WORK_DIR)
+    .flatMap((entry) => emptyDirs(root, `${dir}/${entry.name}`));
+}
+
+/** `wasm/` 的 git tree hash（見 `wasmSnapshot`）。 */
+export function wasmTreeHash(root: string): string {
+  return wasmSnapshot(root).tree;
 }
 
 /**
@@ -82,7 +85,7 @@ export function untrackedWasmInputs(root: string): string[] {
  * wasm/ 有 tree hash 不含的 build 輸入時失敗，讓 tag 與 build 一定使用同一組檔案。
  */
 export function wasmReleaseTag(root: string): string {
-  const untracked = untrackedWasmInputs(root);
+  const { tree, untracked } = wasmSnapshot(root);
   if (untracked.length > 0) {
     throw new Error(
       `wasm/ 有 tree hash 不含、build 卻會讀到的東西，請刪除或移出 wasm/：\n${untracked.map((p) => `- ${p}`).join('\n')}`,
@@ -91,5 +94,5 @@ export function wasmReleaseTag(root: string): string {
   const versions = parseVersions(readFileSync(join(root, 'wasm', 'versions.env'), 'utf8'));
   const version = versions.LIBAVJS_VERSION;
   if (!version) throw new Error('wasm/versions.env 沒有 LIBAVJS_VERSION。');
-  return `ffmpeg-wasm-${version}-${wasmTreeHash(root).slice(0, 8)}`;
+  return `ffmpeg-wasm-${version}-${tree.slice(0, 8)}`;
 }

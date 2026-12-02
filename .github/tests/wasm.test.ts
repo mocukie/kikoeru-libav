@@ -71,6 +71,14 @@ describe('wasm/ 的 tree hash 與 Release tag', () => {
     assert.throws(() => wasmReleaseTag(root), /wasm\/patches\/draft\.local/);
   });
 
+  it('已 commit 的檔案之後被 ignore 規則套到時不給 tag：tree hash 的 index 不含它，build 仍會讀到它', () => {
+    write('wasm/patches/a.patch', 'patch\n');
+    git('add', '--all');
+    git('commit', '--quiet', '-m', 'patch');
+    write('.git/info/exclude', '*.patch\n');
+    assert.throws(() => wasmReleaseTag(root), /wasm\/patches\/a\.patch/);
+  });
+
   it('wasm/ 內有空目錄時不給 tag：sources.tar 會含它，tree hash 卻不含它', () => {
     mkdirSync(join(root, 'wasm/fragments/empty'), { recursive: true });
     assert.throws(() => wasmReleaseTag(root), /wasm\/fragments\/empty/);

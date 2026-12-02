@@ -44,8 +44,8 @@ tree hash 包含尚未 commit 的修改與新檔案。`wasm/` 內除了工作目
 
 由 CI（`.github/workflows/ci.yml`）發布，不手動建立 Release：
 
-- **`ensure-wasm`**：push 任何 branch 時執行，fork 的 PR 也會執行（同 repo 的 PR 已由 branch 的 push 處理）。先跑 `.github/tests/` 的單元測試，再計算 tag，Release 已發布就跳過；否則在 Docker 內 build，任一檢查失敗都不發布。
-- **`publish-wasm`**：發布 push 的 build。Release 的 tag 指向 build 的那個 commit。同一個 tag 的發布跨 branch 互斥，取得互斥後再確認一次是否已由別的執行發布。先建成 draft、上傳全部資產後才公開，所以公開的 Release 一定是完整的。
+- **`ensure-wasm`**：push 任何 branch 與 PR 時執行。先跑 `.github/tests/` 的單元測試，再計算 tag，Release 已發布就跳過；否則 checkout 要打 tag 的 commit（PR 是 head，不是合成的 merge commit），在 Docker 內 build，任一檢查失敗都不發布。
+- **`publish-wasm`**：發布 push 與同 repo 的 PR 的 build，Release 的 tag 指向 build 的那個 commit。同一個 tag 的發布互斥：同一個 commit 的 push 與 PR 同時 build 時，後取得互斥的一方會發現已發布而跳過。先建成 draft、上傳全部資產後才公開，所以公開的 Release 一定是完整的。
 - fork 的 PR 只 build、不發布。
 - 被使用端的 `main` 引用過的 Release 永不刪除，其他 Release 可以手動清掉。使用端改用新 Release 的變更，要等本 repo 對應的 PR 合併進 `main` 之後才合併。
 
