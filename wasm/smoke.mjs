@@ -170,7 +170,7 @@ for (const file of files) {
   const audio = streams.filter((s) => s.codec_type === libav.AVMEDIA_TYPE_AUDIO);
   check(audio.length > 0, `${file}：沒有音軌`);
 
-  // 容器格式名稱的 accessor（MediaInfo.format）。
+  // 容器格式名稱的 accessor（libavjs-accessors.patch 加入）。
   const formatName = await libav.AVInputFormat_name(await libav.AVFormatContext_iformat(fmt));
   check(
     typeof formatName === 'string' && formatName.length > 0,

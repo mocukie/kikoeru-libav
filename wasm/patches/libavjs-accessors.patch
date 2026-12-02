@@ -65,7 +65,7 @@ diff -ru a/src/b-avformat.c b/src/b-avformat.c
  
  RAT(AVChapter, time_base)
  
-+/* AVIOContext：讀取被中止後，Engine 要清掉 error／eof_reached 才能 seek 繼續讀 */
++/* AVIOContext：讀取被中止後，使用端要清掉 error／eof_reached 才能 seek 繼續讀 */
 +#define B(type, field) A(AVIOContext, type, field)
 +B(int, eof_reached)
 +B(int, error)
