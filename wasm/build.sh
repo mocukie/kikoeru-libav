@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
-# build libav.js 的自訂 variant，產出 wasm Release 的全部內容（ADR-0005）。
-# 平常經由 pnpm wasm:build（scripts/wasm-build.ts）執行：它決定 tag、在本 script 之後做 LGPL 檢查，再把產物放進 wasm/dist/。
+# build libav.js 的自訂 variant，打包成套件 @kikoeru/libav，產出 wasm Release 的全部內容。
+# 平常經由 node scripts/wasm-build.ts 執行，由它決定 tag 與 Release 的 URL。
 # 用法：wasm/build.sh <Release tag> <Release 的 URL>；JOBS=<n> 可限制 make 的平行數與 container 的 CPU。
-# 需要 Docker。工作目錄是 gitignored 的 wasm/.work/：
-#   downloads/  上游 tarball（CI 快取這個目錄）
+# 從 sources.tar 重新 build 時，直接以該 Release 的 tag 與 URL 執行 sources/wasm/build.sh。
+# 需要 Docker 與網路（clone libav.js、npm ci）。工作目錄是 gitignored 的 wasm/.work/：
+#   downloads/  上游 tarball（CI 快取這個目錄；可預先放入）
 #   libav.js/   每次重新 clone 的 libav.js 與 build 中間產物
-#   release/    Release 的全部檔案：dist 檔案、sources.tar、NOTICE、LGPL-2.1.txt、SHA256SUMS
+#   package/    套件的內容（npm pack 的輸入）
+#   release/    Release 的全部檔案：套件的 tgz、sources.tar、NOTICE、LGPL-2.1.txt、SHA256SUMS
 #   config.h    FFmpeg configure 的結果，供 LGPL 檢查
 set -euo pipefail
 
 FFMPEG_IMAGE=jrottenberg/ffmpeg:7.1-ubuntu@sha256:292a972c60356abd651d9a4f9c808c13e7473f65ad400b7eb99215f4e571931d
-BUILD_IMAGE=kikoeru-player-wasm-build
+BUILD_IMAGE=kikoeru-libav-build
 
 if [[ $# -ne 2 ]]; then
   echo "用法：$0 <Release tag> <Release 的 URL>" >&2
@@ -22,7 +24,7 @@ release_url=$2
 # ---------------------------------------------------------------------------
 # host：build image、產生 smoke test 的媒體，再以 container 重新執行本 script。
 # ---------------------------------------------------------------------------
-if [[ ${KIKOERU_WASM_IN_CONTAINER:-} != 1 ]]; then
+if [[ ${KIKOERU_LIBAV_IN_CONTAINER:-} != 1 ]]; then
   here=$(cd "$(dirname "$0")" && pwd)
   work="$here/.work"
   mkdir -p "$work"
@@ -61,7 +63,7 @@ if [[ ${KIKOERU_WASM_IN_CONTAINER:-} != 1 ]]; then
   tty=()
   [[ -t 0 && -t 1 ]] && tty=(-t)
   exec docker run --rm ${tty[@]+"${tty[@]}"} ${JOBS:+--cpus="$JOBS"} \
-    -u "$(id -u):$(id -g)" -e HOME=/tmp -e KIKOERU_WASM_IN_CONTAINER=1 -e JOBS \
+    -u "$(id -u):$(id -g)" -e HOME=/tmp -e KIKOERU_LIBAV_IN_CONTAINER=1 -e JOBS \
     -v "$here:/wasm" -w /wasm "$BUILD_IMAGE" bash build.sh "$tag" "$release_url"
 fi
 
@@ -97,7 +99,7 @@ fetch "https://github.com/Yahweasel/emfiberthreads/archive/refs/tags/v$EMFT_VERS
 # 2. libav.js：每次重新 clone，釘 tag 並核對 commit。用 git clone 而不是 tarball，
 #    因為產物開頭的 license header 以 git describe 寫入 libav.js 的版本。
 log "clone libav.js v$LIBAVJS_VERSION"
-rm -rf "$src" "$release" "$work/config.h"
+rm -rf "$src" "$release" "$work/package" "$work/smoke" "$work/config.h"
 git -c advice.detachedHead=false clone --quiet --depth 1 --branch "v$LIBAVJS_VERSION" https://github.com/Yahweasel/libav.js "$src"
 if [[ $(git -C "$src" rev-parse HEAD) != "$LIBAVJS_COMMIT" ]]; then
   echo "libav.js 的 tag v$LIBAVJS_VERSION 不是 versions.env 的 commit $LIBAVJS_COMMIT。" >&2
@@ -125,31 +127,27 @@ log "variant $VARIANT：$fragments"
 )
 cp "$src/build/ffmpeg-$FFMPEG_VERSION/build-base-$VARIANT/config.h" "$work/config.h"
 
-# 4. smoke test：在 Node 以 noworker 載入產物，demux 並解碼 host 產生的媒體。
-log 'smoke test'
-node smoke.mjs "$src/dist" "$name" "$work/smoke-media"
+# 4. LGPL 檢查：config.h 不得啟用 GPL、nonfree 或 version3 元件。
+log 'LGPL 檢查'
+node package.mjs lgpl "$work/config.h"
 
-# 5. Release 的內容。
+# 5. 套件：組出套件的目錄後 npm pack（mtime 固定，內容相同時 bytes 也相同），再檢查 tgz 的檔案清單。
 mkdir -p "$release"
-for file in "$name.wasm.wasm" "$name.wasm.mjs" "$name.mjs" libav.types.d.ts; do
-  cp "$src/dist/$file" "$release/"
-done
-cp "$src/build/ffmpeg-$FFMPEG_VERSION/COPYING.LGPLv2.1" "$release/LGPL-2.1.txt"
-cat > "$release/NOTICE" << EOF
-kikoeru-player wasm ($tag)
+node package.mjs assemble "$src/dist" "$name" "$tag" "$release_url" \
+  "$src/build/ffmpeg-$FFMPEG_VERSION/COPYING.LGPLv2.1" "$work/package"
+tgz=$(cd "$work/package" && npm pack --silent --pack-destination "$release")
+log "npm pack：$tgz"
+tar -tzf "$release/$tgz" | node package.mjs check-pack "$name"
 
-This software uses code of FFmpeg (https://ffmpeg.org/) licensed under the
-GNU Lesser General Public License version 2.1 or later. The full text of the
-license is in LGPL-2.1.txt. FFmpeg is compiled to WebAssembly with libav.js
-(https://github.com/Yahweasel/libav.js, 0BSD).
+# 6. smoke test：解開 tgz 當成已安裝的套件，透過 exports 載入，demux 並解碼 host 產生的媒體。
+log 'smoke test'
+mkdir -p "$work/smoke/node_modules/@kikoeru/libav"
+tar -xzf "$release/$tgz" --strip-components=1 -C "$work/smoke/node_modules/@kikoeru/libav"
+cp smoke.mjs "$work/smoke/"
+node "$work/smoke/smoke.mjs" "$tag" "$work/smoke-media"
 
-The complete corresponding source code (FFmpeg, libav.js, emfiberthreads, the
-patches, the configuration and the build scripts) is sources.tar in:
-$release_url
-
-The license header at the top of $name.wasm.mjs lists the licenses of all
-code compiled into $name.wasm.wasm.
-EOF
+# 7. Release 的其他檔案：NOTICE 與授權全文（與套件內的相同）、LGPL 的原始碼、SHA256SUMS。
+cp "$work/package/NOTICE" "$work/package/LGPL-2.1.txt" "$release/"
 
 # sources.tar：LGPL-2.1 §6 的對應原始碼。以固定的 mtime、owner 與檔案順序打包，內容相同時 bytes 也相同。
 staging="$work/sources"
@@ -157,8 +155,8 @@ rm -rf "$staging"
 mkdir -p "$staging/sources/wasm"
 cp "$downloads/ffmpeg-$FFMPEG_VERSION.tar.xz" "$downloads/emfiberthreads-$EMFT_VERSION.tar.gz" "$staging/sources/"
 git -C "$src" archive --format=tar --prefix="libav.js-$LIBAVJS_VERSION/" HEAD | gzip -n > "$staging/sources/libav.js-$LIBAVJS_VERSION.tar.gz"
-# wasm/ 本身（Dockerfile、版本、fragment、patch、build script），不含 gitignored 的 .work/ 與 dist/。
-find . -mindepth 1 -maxdepth 1 ! -name .work ! -name dist -exec cp -R {} "$staging/sources/wasm/" \;
+# wasm/ 本身（Dockerfile、版本、fragment、patch、套件的範本、build script），不含 gitignored 的 .work/。
+find . -mindepth 1 -maxdepth 1 ! -name .work -exec cp -R {} "$staging/sources/wasm/" \;
 sed -n 's/^#define FFMPEG_CONFIGURATION "\(.*\)"$/\1/p' "$work/config.h" > "$staging/sources/ffmpeg-configuration.txt"
 tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --mode=u+rw,go=rX --format=gnu \
   -C "$staging" -cf "$release/sources.tar" sources

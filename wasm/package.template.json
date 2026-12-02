@@ -1,0 +1,22 @@
+{
+  "name": "@kikoeru/libav",
+  "version": "{version}",
+  "description": "FFmpeg compiled to WebAssembly with libav.js: the custom variant used by kikoeru",
+  "license": "LGPL-2.1-or-later",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mocukie/kikoeru-libav.git"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/libav.types.d.ts",
+      "default": "./dist/{name}.mjs"
+    },
+    "./binary": "./dist/{name}.wasm.wasm",
+    "./glue": "./dist/{name}.wasm.mjs",
+    "./manifest": "./wasm.json",
+    "./notice": "./NOTICE",
+    "./license": "./LGPL-2.1.txt"
+  }
+}

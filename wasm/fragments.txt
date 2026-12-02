@@ -1,6 +1,6 @@
 # libav.js 的 configuration fragment，一行一個；# 之後為註解。
 # fragment 的命名見 libav.js 的 docs/CONFIG.md：沒有實體目錄的 fragment 會直接變成 FFmpeg 的 --enable-<kind>=<name>。
-# 新增 codec 只要改這裡（ADR-0003）。新增外部 lib 時，對照 FFmpeg configure 的 EXTERNAL_LIBRARY_GPL_LIST，不得連結 GPL 的 lib。
+# 新增 codec 只要改這裡。新增外部 lib 時，對照 FFmpeg configure 的 EXTERNAL_LIBRARY_GPL_LIST，不得連結 GPL 的 lib。
 
 avformat
 avcodec
@@ -22,7 +22,7 @@ demuxer-aiff
 demuxer-ac3
 demuxer-eac3
 
-# 音訊 decoder 全部走 wasm（ADR-0003）。mp3 只開 float 版 mp3float。
+# 音訊 decoder 全部走 wasm。mp3 只開 float 版 mp3float。
 decoder-aac
 decoder-mp3float
 decoder-alac

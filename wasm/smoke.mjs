@@ -1,25 +1,84 @@
-// wasm 的 smoke test（由 build.sh 在 build image 內執行）：在 Node 以 noworker 載入產物，
+// 套件的 smoke test（由 build.sh 在 build image 內執行）：把解開的 tgz 當成已安裝的 @kikoeru/libav，只透過 exports 載入。
+// 以 Engine 的方式建立 noworker 的 instance（自己 import glue、compile wasm，再以 factory 交給 frontend），
 // 對每個媒體檔 demux、解碼並經 filter graph 輸出 fltp，也確認 libavjs-accessors.patch 加入的函式可用。
-// 用法：node smoke.mjs <dist 目錄> <產物名稱，例如 libav-6.10.9.0-kikoeru> <媒體目錄>
+// 另外確認 manifest、NOTICE 與授權全文：manifest 的 tag 與 sha256 和實際的檔案一致。
+// 用法：node smoke.mjs <Release tag> <媒體目錄>；本檔要放在 node_modules/@kikoeru/libav 的上一層目錄執行。
 // 媒體由 build.sh 產生：每個檔案 1 秒、48 kHz stereo、振幅約 0.09 的正弦波；multi.mka 的兩軌分別是 default 與 forced，容器時間從 1 秒開始。
+import { createHash } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { basename, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as libavjs from '@kikoeru/libav';
 
-const [distArg, name, mediaDir] = process.argv.slice(2);
-// frontend 以 base 組出 glue 的路徑再 import，所以要用絕對路徑。
-const dist = resolve(distArg);
-const { default: LibAV } = await import(pathToFileURL(join(dist, `${name}.mjs`)).href);
-const libav = await LibAV.LibAV({ noworker: true, base: dist });
-
-const SAMPLE_RATE = 48000;
-const AV_DISPOSITION_DEFAULT = 0x1;
-const AV_DISPOSITION_FORCED = 0x40;
+const [tag, mediaDir] = process.argv.slice(2);
 const failures = [];
 
 function check(ok, message) {
   if (!ok) failures.push(message);
 }
+
+/** 透過 exports 解析 subpath，回傳實體檔的路徑。 */
+const resolveExport = (subpath) => fileURLToPath(import.meta.resolve(`@kikoeru/libav${subpath}`));
+
+// manifest：tag 與實際檔案的 sha256。
+const manifest = JSON.parse(await readFile(resolveExport('/manifest'), 'utf8'));
+check(manifest.tag === tag, `manifest 的 tag 是 ${manifest.tag}，不是 ${tag}`);
+check(
+  typeof manifest.releaseUrl === 'string' && manifest.releaseUrl.endsWith(`/releases/tag/${tag}`),
+  `manifest 的 releaseUrl 是 ${manifest.releaseUrl}`,
+);
+for (const subpath of ['', '/binary', '/glue']) {
+  const path = resolveExport(subpath);
+  const sha256 = createHash('sha256')
+    .update(await readFile(path))
+    .digest('hex');
+  check(
+    manifest.files[basename(path)] === sha256,
+    `@kikoeru/libav${subpath} 的 sha256 與 manifest 不符`,
+  );
+}
+
+// NOTICE 與授權全文。
+const notice = await readFile(resolveExport('/notice'), 'utf8');
+check(
+  notice.includes(tag) && notice.includes(manifest.releaseUrl),
+  'NOTICE 沒有寫明 tag 與 Release 的 URL',
+);
+const license = await readFile(resolveExport('/license'), 'utf8');
+check(
+  license.includes('GNU LESSER GENERAL PUBLIC LICENSE'),
+  '@kikoeru/libav/license 不是 LGPL 全文',
+);
+
+// glue 開頭的 license header 列出編進 wasm 的授權（NOTICE 指向它）。
+const glueUrl = import.meta.resolve('@kikoeru/libav/glue');
+const glueHead = (await readFile(fileURLToPath(glueUrl), 'utf8')).slice(0, 4096);
+check(
+  glueHead.startsWith('/*!') && glueHead.includes('GNU LESSER GENERAL PUBLIC LICENSE'),
+  'glue 開頭沒有 license header',
+);
+
+const { default: glue } = await import(glueUrl);
+const wasm = await WebAssembly.compile(await readFile(resolveExport('/binary')));
+const libav = await libavjs.LibAV({
+  noworker: true,
+  factory: (options) =>
+    glue({
+      ...options,
+      instantiateWasm(imports, receive) {
+        // glue 沒有回報失敗的途徑，失敗時直接結束，不讓 smoke test 一直等下去。
+        WebAssembly.instantiate(wasm, imports).then(receive, (error) => {
+          console.error(error);
+          process.exit(1);
+        });
+        return {};
+      },
+    }),
+});
+
+const SAMPLE_RATE = 48000;
+const AV_DISPOSITION_DEFAULT = 0x1;
+const AV_DISPOSITION_FORCED = 0x40;
 
 /** libav.js 以 lo／hi 兩個 32-bit 數字表示 int64。 */
 function int64(lo, hi) {

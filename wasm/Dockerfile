@@ -1,4 +1,4 @@
-# libav.js 自訂 variant 的 build 環境（ADR-0005）。
+# libav.js 自訂 variant 的 build 環境。
 # emsdk 版本對齊 libav.js 上游 CI（.github/workflows/build-and-test.yaml 的 setup-emsdk），並以 digest 釘死。
 # 升級 libav.js 時一併參考它 CI 的 emsdk 版本。
 FROM emscripten/emsdk:6.0.5@sha256:76a44fff907397784decc435115d07fcb9587a4f1504977f39f3745e538e3a1e
