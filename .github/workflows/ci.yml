@@ -3,16 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
-    # 發版：release job 只在 v* tag 時發布（ADR-0005）。
-    tags: ['v*']
   pull_request:
-  # release job 的演練：跑完整的 CI 後以輸入的 tag 檢查版本並 pnpm pack，tgz 只上傳成 workflow artifact，不建立 Release。
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: '演練用的 tag（例如 v0.1.0）；不會建立 tag 或 Release'
-        required: true
-        type: string
 
 permissions:
   contents: read
@@ -22,7 +13,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # wasm 的 Release 以 wasm/ 的 tree hash 定址：tag 已發布就跳過，否則 build、做 LGPL 檢查與 smoke test（ADR-0005）。
+  # Release 以 wasm/ 的 tree hash 定址：tag 已發布就跳過 build，否則在 Docker 內 build（含 LGPL 檢查、npm pack、
+  # tgz 檔案清單的檢查與 smoke test，任一失敗都不發布）。
   # build 不互斥：同一份 wasm/ 的產物 bit-for-bit 相同，多個 PR 同時 build 也只是重複工作；發布交給 publish-wasm。
   ensure-wasm:
     runs-on: ubuntu-latest
@@ -34,7 +26,11 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
-      - uses: jdx/mise-action@v5
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Unit tests
+        run: node --test 'scripts/*.test.ts'
       - name: Resolve release tag
         id: release
         run: |
@@ -52,7 +48,6 @@ jobs:
         with:
           path: wasm/.work/downloads
           key: wasm-downloads-${{ hashFiles('wasm/versions.env') }}
-      # 包含 LGPL 檢查（config.h）與 smoke test，任一失敗都不發布。
       - name: Build wasm
         if: steps.release.outputs.exists != 'true'
         run: node scripts/wasm-build.ts
@@ -67,9 +62,12 @@ jobs:
 
   # 發布同一個 tag 的 job 跨 PR 互斥（concurrency group 以 tag 命名），互斥區段只有檢查與上傳。
   # 同一個 group 只保留一個等待中的 job：第三個 job 進來時，等待中的那個會被取消（不是失敗），重新執行即可。
+  # fork 的 PR 只 build、不發布（它的 token 沒有寫入權限，也不該由外部的內容建立 Release）。
   publish-wasm:
     needs: ensure-wasm
-    if: needs.ensure-wasm.outputs.exists != 'true'
+    if: >-
+      needs.ensure-wasm.outputs.exists != 'true' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -108,121 +106,9 @@ jobs:
           if [[ $STATE == true ]]; then
             gh release delete "$TAG" --yes
           fi
+          tgz=$(cd release && ls -- *.tgz)
+          url="https://github.com/$GH_REPO/releases/download/$TAG/$tgz"
           gh release create "$TAG" --draft --latest=false --target "$TARGET" --title "$TAG" \
-            --notes "FFmpeg（LGPL-2.1-or-later）的 wasm build，由 \`wasm/\`（tree $TREE）產生。授權與原始碼見 NOTICE 與 sources.tar。" \
+            --notes "FFmpeg（LGPL-2.1-or-later）的 wasm build，由 \`wasm/\`（tree $TREE）產生。以 tarball 安裝：\`\"@kikoeru/libav\": \"$url\"\`。授權與原始碼見 NOTICE 與 sources.tar。" \
             release/*
           gh release edit "$TAG" --draft=false --latest=false
-
-  check:
-    # lint 與 typecheck 需要 wasm/dist/ 內的 libav.types.d.ts（#libav）；Release 已存在時 publish-wasm 是 skipped，仍要執行。
-    needs: [ensure-wasm, publish-wasm]
-    if: ${{ !cancelled() && needs.ensure-wasm.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.publish-wasm.result) }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: jdx/mise-action@v5
-      - name: Get pnpm store path
-        id: pnpm-store
-        run: echo "path=$(pnpm store path)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v6
-        with:
-          path: ${{ steps.pnpm-store.outputs.path }}
-          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
-          restore-keys: pnpm-store-${{ runner.os }}-
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm wasm:fetch
-      - run: pnpm lint
-      - run: pnpm typecheck
-      - run: pnpm test
-
-  browser:
-    # Release 已存在時 publish-wasm 是 skipped，仍要執行。
-    needs: [ensure-wasm, publish-wasm]
-    if: ${{ !cancelled() && needs.ensure-wasm.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.publish-wasm.result) }}
-    runs-on: ubuntu-latest
-    # 平常約 6 分鐘。Firefox 的音訊卡死（#76）時 Vitest browser mode 會一直等下去，不設定會等到預設的 6 小時。
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-      # 測試媒體依產生 script 的內容快取；script 沒變就不重新產生。
-      - name: Restore test media
-        id: media
-        uses: actions/cache/restore@v6
-        with:
-          path: test/media/out
-          key: test-media-${{ hashFiles('test/media/gen-media.sh', 'test/media/gen-subs.py') }}
-      # 與 pnpm media:gen 相同；這個 job 的 host 不安裝 Node 與 pnpm。
-      - name: Generate test media
-        if: steps.media.outputs.cache-hit != 'true'
-        run: test/media/gen-media.sh ci
-      # 產生完立刻存，後面的測試失敗也不必重新產生。
-      - name: Save test media
-        if: steps.media.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: test/media/out
-          key: ${{ steps.media.outputs.cache-primary-key }}
-      # 瀏覽器在 Playwright image 內，不另外快取；這裡快取 container 內 pnpm install 用的 store。
-      - uses: actions/cache@v6
-        with:
-          path: ~/.cache/kikoeru-player/docker-pnpm-store
-          key: docker-pnpm-store-${{ hashFiles('pnpm-lock.yaml') }}
-          restore-keys: docker-pnpm-store-
-      - name: Browser mode, E2E and fixture App (Chromium, Firefox)
-        run: test/docker/run.sh sh -c 'pnpm wasm:fetch && pnpm test:browser && pnpm e2e && pnpm fixture'
-
-  # 發版（ADR-0005）：v* tag 時確認 tag 與 package.json 的版本一致後 pnpm pack，把 tgz 附在 GitHub Release 上。
-  # workflow_dispatch 是演練：同樣檢查與打包，但只把 tgz 上傳成 workflow artifact。
-  release:
-    needs: [check, browser]
-    if: ${{ !cancelled() && needs.check.result == 'success' && needs.browser.result == 'success' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
-      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' }}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: jdx/mise-action@v5
-      - name: Get pnpm store path
-        id: pnpm-store
-        run: echo "path=$(pnpm store path)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v6
-        with:
-          path: ${{ steps.pnpm-store.outputs.path }}
-          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
-          restore-keys: pnpm-store-${{ runner.os }}-
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm wasm:fetch
-      # thirdPartyNotices 與 NOTICE 的原始碼網址指向這個 wasm Release，發版前確認它已發布（不是 draft）。
-      - name: Check wasm release
-        run: |
-          wasm_tag=$(node scripts/wasm-tag.ts)
-          if [[ $(gh release view "$wasm_tag" --json isDraft --jq .isDraft 2> /dev/null) != false ]]; then
-            echo "wasm Release $wasm_tag 不存在或尚未發布。" >&2
-            exit 1
-          fi
-          echo "WASM_TAG=$wasm_tag" >> "$GITHUB_ENV"
-      # tag 與版本不一致時在 build 之前失敗；prepack 會 pnpm build，並檢查套件的檔案清單。
-      - name: Pack
-        id: pack
-        run: echo "tgz=$(node scripts/pack.ts release --tag "$TAG")" >> "$GITHUB_OUTPUT"
-      - name: Upload package (dry run)
-        if: env.DRY_RUN == 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          name: package
-          path: ${{ steps.pack.outputs.tgz }}
-          if-no-files-found: error
-          retention-days: 7
-      - name: Publish release
-        if: env.DRY_RUN != 'true'
-        env:
-          TGZ: ${{ steps.pack.outputs.tgz }}
-        run: |
-          url="https://github.com/$GH_REPO/releases/download/$TAG/$(basename "$TGZ")"
-          gh release create "$TAG" "$TGZ" --verify-tag --title "$TAG" \
-            --notes "kikoeru-player $TAG。以 tarball 安裝：\`\"kikoeru-player\": \"$url\"\`。內附的 FFmpeg（LGPL-2.1-or-later）來自 wasm Release $WASM_TAG，原始碼見該 Release 的 sources.tar。"
