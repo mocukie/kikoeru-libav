@@ -181,9 +181,23 @@ for (const file of files) {
   }
   for (const name of String(formatName).split(',')) formatsSeen.add(name);
 
+  if (file === 'aac.mp4') {
+    const video = streams.find((s) => s.codec_type === libav.AVMEDIA_TYPE_VIDEO);
+    check(video, `${file}：沒有視訊軌`);
+    if (video) {
+      const num = await libav.AVStream_avg_frame_rate_num(video.ptr);
+      const den = await libav.AVStream_avg_frame_rate_den(video.ptr);
+      check(num === 30000 && den === 1001, `${file}：avg_frame_rate 是 ${num}/${den}`);
+    }
+  }
+
   for (const stream of audio) {
     const codec = await libav.avcodec_get_name(stream.codec_id);
     const label = `${file} #${stream.index}（${codec}）`;
+    if (file === 'flac.flac') {
+      const bits = await libav.AVCodecParameters_bits_per_raw_sample(stream.codecpar);
+      check(bits === 16, `${label}：bits_per_raw_sample 是 ${bits}`);
+    }
     const result = await decode(stream, packets[stream.index] ?? []);
     // 開頭的 priming 與結尾的 padding 不一定被裁掉（ADTS 等），容許 ±10%。
     check(
