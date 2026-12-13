@@ -1,7 +1,15 @@
 diff -ru a/funcs.json b/funcs.json
 --- a/funcs.json
 +++ b/funcs.json
-@@ -321,6 +321,7 @@
+@@ -171,6 +171,7 @@
+             ]],
+             ["AVCodecParameters", [
+                 "bit_rate",
++                "bits_per_raw_sample",
+                 "channel_layoutmask",
+                 "channels",
+                 "ch_layout_nb_channels",
+@@ -321,6 +322,7 @@
                  "duration",
                  "durationhi",
                  "flags",
@@ -9,8 +17,9 @@ diff -ru a/funcs.json b/funcs.json
                  "metadata",
                  "nb_chapters",
                  "nb_streams",
-@@ -333,11 +334,21 @@
+@@ -333,11 +335,22 @@
              ["AVStream", [
++                {"name": "avg_frame_rate", "rational": true},
                  "codecpar",
                  "discard",
 +                "disposition",
@@ -31,7 +40,7 @@ diff -ru a/funcs.json b/funcs.json
              ["AVChapter", [
                  "end",
                  "endhi",
-@@ -461,6 +472,7 @@
+@@ -461,6 +474,7 @@
              ["avfilter_graph_create_filter_js", "number", ["number", "string", "string", "number", "number"]],
              ["avfilter_graph_free", null, ["number"]],
              ["avfilter_graph_parse", "number", ["number", "string", "number", "number", "number"]],
@@ -39,6 +48,16 @@ diff -ru a/funcs.json b/funcs.json
              ["avfilter_inout_alloc", "number", []],
              ["avfilter_inout_free", null, ["number"]],
              ["avfilter_link", "number", ["number", "number", "number", "number"]],
+diff -ru a/src/b-avcodec.c b/src/b-avcodec.c
+--- a/src/b-avcodec.c
++++ b/src/b-avcodec.c
+@@ -119,5 +119,6 @@
+ /* AVCodecParameters */
+ #define B(type, field) A(AVCodecParameters, type, field)
++B(int, bits_per_raw_sample)
+ B(enum AVCodecID, codec_id)
+ B(uint32_t, codec_tag)
+ B(enum AVMediaType, codec_type)
 diff -ru a/src/b-avformat.c b/src/b-avformat.c
 --- a/src/b-avformat.c
 +++ b/src/b-avformat.c
@@ -50,9 +69,7 @@ diff -ru a/src/b-avformat.c b/src/b-avformat.c
  B(AVDictionary *, metadata)
  B(unsigned int, nb_chapters)
  B(unsigned int, nb_streams)
-@@ -36,8 +37,10 @@
- #define BL(type, field) AL(AVStream, type, field)
- B(AVCodecParameters *, codecpar)
+@@ -38,7 +39,10 @@
  B(enum AVDiscard, discard)
 +B(int, disposition)
  BL(int64_t, duration)
@@ -61,7 +78,9 @@ diff -ru a/src/b-avformat.c b/src/b-avformat.c
  #undef B
  #undef BL
  
-@@ -55,6 +58,15 @@
++RAT(AVStream, avg_frame_rate)
+ RAT(AVStream, time_base)
+@@ -55,6 +59,15 @@
  
  RAT(AVChapter, time_base)
  

@@ -41,12 +41,14 @@ if [[ ${KIKOERU_LIBAV_IN_CONTAINER:-} != 1 ]]; then
     sine() { echo "sine=frequency=$1:sample_rate=48000:duration=1,aformat=channel_layouts=stereo"; }
     a=$(sine 880)
     ff -f lavfi -i "$a" -c:a libmp3lame mp3.mp3
-    ff -f lavfi -i "$a" -c:a aac aac.m4a
+    # avg_frame_rate 的 accessor：以非整數幀率同時驗證分子與分母。
+    ff -f lavfi -i "$a" -f lavfi -i color=size=32x32:rate=30000/1001:duration=1 \
+      -c:a aac -c:v mpeg4 aac.mp4
     ff -f lavfi -i "$a" -c:a aac -f adts aac-adts.aac
     ff -f lavfi -i "$a" -c:a alac alac.caf
     ff -f lavfi -i "$a" -c:a libopus opus.opus
     ff -f lavfi -i "$a" -c:a libvorbis vorbis.ogg
-    ff -f lavfi -i "$a" -c:a flac flac.flac
+    ff -f lavfi -i "$a" -c:a flac -sample_fmt s16 flac.flac
     ff -f lavfi -i "$a" -c:a wavpack wavpack.wv
     # PCM：little-endian 與 u8 放 WAV，big-endian 與 s8 放 AIFF（float 為 AIFF-C）。
     for codec in s16le s24le s32le f32le f64le u8; do ff -f lavfi -i "$a" -c:a "pcm_$codec" "pcm-$codec.wav"; done
