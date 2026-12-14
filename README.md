@@ -89,7 +89,7 @@ node scripts/wasm-build.ts
 2. 改 `versions.env`：`LIBAVJS_VERSION`、`LIBAVJS_COMMIT`（tag 指向的 commit），以及新版 Makefile 的 `FFMPEG_VERSION` 與 FFmpeg tarball 的 `FFMPEG_SHA256`（以 FFmpeg 的簽章核對 tarball 後再計算）。emfiberthreads 的版本在上游 `mk/emfiberthreads.mk`，有變時一併改 `EMFT_*`。
 3. 對照上游 CI（`.github/workflows/build-and-test.yaml` 的 `setup-emsdk`）的 emsdk 版本；有變時改 `Dockerfile` 的 image 與 digest。
 4. `patches/` 在新 tag 上必須能乾淨套用；套不上時修正 patch，不手改產物。
-5. 本機 `node scripts/wasm-build.ts` 通過後開 PR，合併後由 CI 發布 Release。
+5. 本機 `node scripts/wasm-build.ts` 通過後 push branch、開 PR，由 CI 發布 Release（見「發布規則」）。
 6. 使用端改用新 Release 的 URL；依「發布規則」，要等本 repo 的 PR 合併進 `main` 之後才合併。
 
 ## `wasm/`
